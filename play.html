@@ -36,6 +36,8 @@
   .err { color:#ffb4b4; }
   .tip { display:none; margin-top:16px; padding:12px 14px; border-radius:14px; background:#2f2647; font-size:14px;
          color:var(--text); line-height:1.4; }
+  .login { display:none; width:100%; margin-top:16px; background:#1ed760; color:#000; border:none; border-radius:999px;
+           padding:14px 22px; font-size:17px; font-weight:700; cursor:pointer; }
   .tip a { color:var(--accent); font-weight:700; }
   .scan { display:block; width:100%; margin-top:16px; background:var(--accent); color:#fff; border:none;
           border-radius:999px; padding:14px 22px; font-size:17px; font-weight:700; cursor:pointer; }
@@ -68,6 +70,7 @@
   <div class="tip" id="tip">Je hoort nu een fragment van 30 seconden. Wil je het hele nummer vanaf het begin horen?
     <a href="https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F" target="_blank" rel="noopener">Log in bij Spotify</a>
     in deze browser en ververs daarna deze pagina.</div>
+  <button class="login" id="login">Log in met Spotify (hele nummers)</button>
   <button class="scan" id="scan">📷 Scan volgende kaart</button>
   <div class="player"><div id="embed"></div><div class="cover"></div></div>
 </main>
@@ -85,7 +88,90 @@ let nr = (new URLSearchParams(location.search).get('kaart') || '').padStart(3, '
 
 window.onSpotifyIframeApiReady = api => { apiReady = api; start(); };
 
-fetch('cards.json').then(r => r.json()).then(list => { cards = list; showCard(nr); })
+
+/* ---- Inloggen met Spotify (Premium): speelt hele nummers vanaf het begin in de Spotify-app ---- */
+const CLIENT_ID = '1dec5ffa1c0c4378b2f4965d67238d6a';   // <-- Client ID van developer.spotify.com
+const REDIRECT = location.origin + location.pathname;
+const SCOPES = 'user-modify-playback-state user-read-playback-state';
+const store = { get: k => localStorage.getItem('hitser_' + k), set: (k, v) => localStorage.setItem('hitser_' + k, v), del: k => localStorage.removeItem('hitser_' + k) };
+let full = false, fullPlaying = false, pollTimer = null;
+
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function login() {
+  const v = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const ch = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)));
+  store.set('verifier', v); store.set('kaart', nr);
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    client_id: CLIENT_ID, response_type: 'code', redirect_uri: REDIRECT, scope: SCOPES,
+    code_challenge_method: 'S256', code_challenge: ch });
+}
+async function tokenRequest(params) {
+  const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: CLIENT_ID, ...params }) });
+  const j = await r.json();
+  if (!j.access_token) throw new Error(j.error || 'token');
+  store.set('token', j.access_token); store.set('expires', Date.now() + (j.expires_in - 60) * 1000);
+  if (j.refresh_token) store.set('refresh', j.refresh_token);
+}
+async function token() {
+  if (store.get('token') && Date.now() < +store.get('expires')) return store.get('token');
+  if (!store.get('refresh')) return null;
+  try { await tokenRequest({ grant_type: 'refresh_token', refresh_token: store.get('refresh') }); return store.get('token'); }
+  catch (e) { ['token', 'refresh', 'expires'].forEach(store.del); return null; }
+}
+async function api(method, path, body) {
+  const t = await token(); if (!t) { setFull(false); throw new Error('login'); }
+  return fetch('https://api.spotify.com/v1' + path, { method, headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined });
+}
+function setFull(on) {
+  full = on;
+  $('login').style.display = (!on && CLIENT_ID) ? 'block' : 'none';
+  if (on) { $('tip').style.display = 'none'; if (card) { $('play').disabled = false; $('status').textContent = 'Tik om te luisteren (hele nummer)'; } }
+}
+async function fullPlay() {
+  if (fullPlaying) { await api('PUT', '/me/player/pause').catch(() => {}); setPlaying(false); return; }
+  $('status').textContent = 'Starten in Spotify…';
+  const body = { uris: ['spotify:track:' + card.id], position_ms: 0 };
+  let r = await api('PUT', '/me/player/play', body);
+  if (r.status === 404) {   // geen actief apparaat: kies de telefoon of het eerste apparaat
+    const d = await (await api('GET', '/me/player/devices')).json();
+    const dev = (d.devices || []).find(x => x.type === 'Smartphone') || (d.devices || [])[0];
+    if (!dev) { $('status').innerHTML = '<span class="err">Open eerst de Spotify-app op je telefoon, kom terug en tik opnieuw.</span>'; return; }
+    r = await api('PUT', '/me/player/play?device_id=' + dev.id, body);
+  }
+  if (r.ok || r.status === 204) { setPlaying(true); return; }
+  if (r.status === 403) $('status').innerHTML = '<span class="err">Spotify weigert. Je hebt Spotify Premium nodig, en je account moet in de app van Astrid toegevoegd zijn.</span>';
+  else $('status').innerHTML = '<span class="err">Afspelen lukte niet (' + r.status + '). Open de Spotify-app en probeer opnieuw.</span>';
+}
+function setPlaying(on) {
+  fullPlaying = on;
+  $('icon').innerHTML = on ? PAUSE : PLAY; $('play').classList.toggle('on', on);
+  $('status').textContent = on ? 'Speelt af in Spotify…' : 'Tik om te luisteren (hele nummer)';
+  clearInterval(pollTimer);
+  if (on) pollTimer = setInterval(async () => {
+    try {
+      const r = await api('GET', '/me/player'); if (r.status !== 200) return;
+      const p = await r.json();
+      if (p.item && p.item.duration_ms) $('prog').style.width = (100 * p.progress_ms / p.item.duration_ms) + '%';
+      if (!p.is_playing) setPlaying(false);
+    } catch (e) {}
+  }, 1000);
+}
+$('login').onclick = login;
+
+async function initAuth() {
+  const q = new URLSearchParams(location.search);
+  if (CLIENT_ID && q.get('code') && store.get('verifier')) {
+    try { await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: REDIRECT, code_verifier: store.get('verifier') }); } catch (e) {}
+    store.del('verifier');
+    nr = (store.get('kaart') || '000'); history.replaceState(null, '', nr === '000' ? location.pathname : '?kaart=' + nr);
+  }
+  if (CLIENT_ID && q.get('login') === '1' && !(await token())) { login(); return; }
+  setFull(!!(CLIENT_ID && await token()));
+}
+
+initAuth().then(() => fetch('cards.json')).then(r => r.json()).then(list => { cards = list; showCard(nr); })
   .catch(() => { $('status').innerHTML = '<span class="err">Kon de kaartenlijst niet laden.</span>'; });
 
 function showCard(n) {
@@ -102,12 +188,13 @@ function showCard(n) {
   $('code').textContent = 'Kaart ' + card.code;
   $('year').textContent = card.year; $('title').textContent = card.title; $('artist').textContent = card.artist;
   $('open').href = 'https://open.spotify.com/track/' + card.id;
+  if (full) { setPlaying(false); $('play').disabled = false; $('status').textContent = 'Tik om te luisteren (hele nummer)'; return; }
   if (controller) { controller.loadUri('spotify:track:' + card.id); $('status').textContent = 'Tik om te luisteren'; }
   else start();
 }
 
 function start() {
-  if (!card || !apiReady || controller) return;
+  if (full || !card || !apiReady || controller) return;
   apiReady.createController($('embed'), { uri: 'spotify:track:' + card.id, width: '100%', height: 80 }, c => {
     controller = c;
     $('play').disabled = false; $('status').textContent = 'Tik om te luisteren';
@@ -121,7 +208,7 @@ function start() {
     });
   });
 }
-$('play').onclick = () => controller && controller.togglePlay();
+$('play').onclick = () => full ? (card && fullPlay()) : (controller && controller.togglePlay());
 $('reveal').onclick = () => { $('answer').style.display = 'block'; $('reveal').style.display = 'none'; };
 
 /* ---- QR-scanner ---- */
@@ -137,6 +224,7 @@ function cardFromText(t) {
 
 async function openScanner() {
   if (controller && card) controller.pause();
+  if (full && fullPlaying) { api('PUT', '/me/player/pause').catch(() => {}); setPlaying(false); }
   $('hint').textContent = 'Richt de camera op de QR-code van de kaart';
   $('scanner').classList.add('open');
   try {
