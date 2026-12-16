@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muziekkaart</title>
+<style>
+  :root { --bg:#15121f; --card:#221c33; --accent:#ff4f8b; --text:#f5f1ff; --muted:#a99fc2; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:radial-gradient(circle at 30% 20%, #2e2450, var(--bg) 70%); color:var(--text);
+         font-family:system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { width:min(92vw, 420px); background:var(--card); border-radius:28px; padding:28px 24px 24px;
+         text-align:center; box-shadow:0 20px 60px rgba(0,0,0,.45); }
+  .code { font-size:14px; letter-spacing:.2em; text-transform:uppercase; color:var(--muted); }
+  .play { width:150px; height:150px; border-radius:50%; border:none; margin:26px auto 18px; display:flex;
+          align-items:center; justify-content:center; background:var(--accent); color:#fff; cursor:pointer;
+          box-shadow:0 0 0 0 rgba(255,79,139,.6); transition:transform .15s; }
+  .play:active { transform:scale(.95); }
+  .play.on { animation:pulse 1.6s infinite; }
+  @keyframes pulse { 70% { box-shadow:0 0 0 26px rgba(255,79,139,0); } 100% { box-shadow:0 0 0 0 rgba(255,79,139,0); } }
+  .play svg { width:64px; height:64px; fill:#fff; }
+  .bar { height:6px; background:#3a3154; border-radius:3px; overflow:hidden; margin:0 8px; }
+  .bar div { height:100%; width:0; background:var(--accent); transition:width .4s linear; }
+  .status { min-height:20px; font-size:14px; color:var(--muted); margin:10px 0 18px; }
+  .reveal { background:transparent; color:var(--text); border:2px solid #4a3f6b; border-radius:999px;
+            padding:12px 22px; font-size:16px; cursor:pointer; }
+  .answer { display:none; margin-top:18px; }
+  .answer .year { font-size:64px; font-weight:800; line-height:1; color:var(--accent); }
+  .answer .title { font-size:20px; font-weight:700; margin-top:10px; }
+  .answer .artist { font-size:16px; color:var(--muted); margin-top:4px; }
+  .answer a { display:inline-block; margin-top:14px; color:var(--muted); font-size:13px; }
+  /* De Spotify-speler moet zichtbaar in de pagina staan om te mogen afspelen, maar zit hier achter een afdekking */
+  .player { position:relative; height:80px; margin-top:22px; border-radius:12px; overflow:hidden; }
+  .player .cover { position:absolute; inset:0; background:var(--card); z-index:2; }
+  .err { color:#ffb4b4; }
+</style>
+</head>
+<body>
+<main>
+  <div class="code" id="code">Kaart</div>
+  <button class="play" id="play" aria-label="Afspelen" disabled>
+    <svg viewBox="0 0 24 24" id="icon"><path d="M8 5v14l11-7z"/></svg>
+  </button>
+  <div class="bar"><div id="prog"></div></div>
+  <div class="status" id="status">Laden…</div>
+  <button class="reveal" id="reveal">Onthul het antwoord</button>
+  <div class="answer" id="answer">
+    <div class="year" id="year"></div>
+    <div class="title" id="title"></div>
+    <div class="artist" id="artist"></div>
+    <a id="open" target="_blank" rel="noopener">Open in Spotify</a>
+  </div>
+  <div class="player"><div id="embed"></div><div class="cover"></div></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const PLAY = '<path d="M8 5v14l11-7z"/>', PAUSE = '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>';
+const nr = (new URLSearchParams(location.search).get('kaart') || '').padStart(3, '0');
+let card = null, controller = null, apiReady = null;
+
+window.onSpotifyIframeApiReady = api => { apiReady = api; start(); };
+
+fetch('cards.json').then(r => r.json()).then(list => {
+  card = list.find(c => c.code === nr);
+  if (!card) { $('code').textContent = 'Onbekende kaart'; $('status').innerHTML = '<span class="err">Kaart ' + nr + ' bestaat niet.</span>'; return; }
+  $('code').textContent = 'Kaart ' + card.code;
+  $('year').textContent = card.year; $('title').textContent = card.title; $('artist').textContent = card.artist;
+  $('open').href = 'https://open.spotify.com/track/' + card.id;
+  start();
+}).catch(() => { $('status').innerHTML = '<span class="err">Kon de kaartenlijst niet laden.</span>'; });
+
+function start() {
+  if (!card || !apiReady || controller) return;
+  apiReady.createController($('embed'), { uri: 'spotify:track:' + card.id, width: '100%', height: 80 }, c => {
+    controller = c;
+    $('play').disabled = false; $('status').textContent = 'Tik om te luisteren';
+    c.addListener('playback_update', e => {
+      const d = e.data, on = !d.isPaused;
+      $('icon').innerHTML = on ? PAUSE : PLAY;
+      $('play').classList.toggle('on', on);
+      if (d.duration) $('prog').style.width = (100 * d.position / d.duration) + '%';
+      $('status').textContent = on ? 'Speelt af…' : (d.position > 0 ? 'Gepauzeerd' : 'Tik om te luisteren');
+    });
+  });
+}
+$('play').onclick = () => controller && controller.togglePlay();
+$('reveal').onclick = () => { $('answer').style.display = 'block'; $('reveal').style.display = 'none'; };
+</script>
+<script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
+</body>
+</html>
