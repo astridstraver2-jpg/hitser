@@ -34,6 +34,9 @@
   .player { position:relative; height:80px; margin-top:22px; border-radius:12px; overflow:hidden; }
   .player .cover { position:absolute; inset:0; background:var(--card); z-index:2; }
   .err { color:#ffb4b4; }
+  .tip { display:none; margin-top:16px; padding:12px 14px; border-radius:14px; background:#2f2647; font-size:14px;
+         color:var(--text); line-height:1.4; }
+  .tip a { color:var(--accent); font-weight:700; }
   .scan { display:block; width:100%; margin-top:16px; background:var(--accent); color:#fff; border:none;
           border-radius:999px; padding:14px 22px; font-size:17px; font-weight:700; cursor:pointer; }
   .scanner { display:none; position:fixed; inset:0; background:#000; z-index:10; flex-direction:column;
@@ -62,6 +65,9 @@
     <div class="artist" id="artist"></div>
     <a id="open" target="_blank" rel="noopener">Open in Spotify</a>
   </div>
+  <div class="tip" id="tip">Je hoort nu een fragment van 30 seconden. Wil je het hele nummer vanaf het begin horen?
+    <a href="https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F" target="_blank" rel="noopener">Log in bij Spotify</a>
+    in deze browser en ververs daarna deze pagina.</div>
   <button class="scan" id="scan">📷 Scan volgende kaart</button>
   <div class="player"><div id="embed"></div><div class="cover"></div></div>
 </main>
@@ -109,6 +115,7 @@ function start() {
       const d = e.data, on = !d.isPaused;
       $('icon').innerHTML = on ? PAUSE : PLAY;
       $('play').classList.toggle('on', on);
+      if (d.duration) $('tip').style.display = d.duration < 31000 ? 'block' : 'none';
       if (d.duration) $('prog').style.width = (100 * d.position / d.duration) + '%';
       $('status').textContent = on ? 'Speelt af…' : (d.position > 0 ? 'Gepauzeerd' : 'Tik om te luisteren');
     });
